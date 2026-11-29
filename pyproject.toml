@@ -3,6 +3,11 @@ name = "mujoco-wheeled-uav-simulator"
 version = "1.7.4"
 description = "MuJoCo simulator for a wheel-equipped quadrotor with UDP-connected MATLAB/Python controllers"
 readme = "README.md"
+keywords = [
+    "mujoco", "simulator", "robotics", "quadrotor", "uav", "drone",
+    "wheeled quadrotor", "wheeled uav", "hybrid aerial-ground vehicle", "aerial-ground robot",
+    "wall contact", "px4", "hitl", "matlab", "udp", "control",
+]
 requires-python = ">=3.12"
 dependencies = [
     "mujoco>=3.6.0",

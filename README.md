@@ -2,7 +2,7 @@
 
 日本語のドキュメントは [README.ja.md](README.ja.md) をご覧ください。
 
-`mujoco-wheeled-uav-simulator` is a [MuJoCo](https://mujoco.org/)-based simulator for a wheel-equipped quadrotor, with a Python simulator and MATLAB controllers communicating over UDP. It is intended both as a reusable simulation base for future research and as a reference implementation for reproducing control methods described in papers.
+`mujoco-wheeled-uav-simulator` is a [MuJoCo](https://mujoco.org/)-based simulator for a wheel-equipped quadrotor (also called a wheeled quadrotor, wheeled UAV, or hybrid aerial-ground vehicle), with a Python simulator and MATLAB controllers communicating over UDP. It is intended both as a reusable simulation base for future research and as a reference implementation for reproducing control methods described in papers.
 
 ![Minimal wall-riding demo: approach, wall contact, climb, hold, and descent, shown from two camera angles](docs/media/wall_demo.gif)
 

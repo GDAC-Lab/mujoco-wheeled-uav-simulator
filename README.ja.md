@@ -2,7 +2,7 @@
 
 English documentation: [README.md](README.md)
 
-[MuJoCo](https://mujoco.org/) 上の車輪付きクアッドロータを、Python シミュレータと MATLAB コントローラの UDP 通信で動かすサンプルです。今後の研究で使い回せるシミュレーション基盤として使うことと、論文中の制御則を再現する際の参照実装にすることを主な想定用途にしています。
+[MuJoCo](https://mujoco.org/) 上の車輪付きクアッドロータ（英語では wheeled quadrotor・wheeled UAV・hybrid aerial-ground vehicle とも呼ばれる）を、Python シミュレータと MATLAB コントローラの UDP 通信で動かすサンプルです。今後の研究で使い回せるシミュレーション基盤として使うことと、論文中の制御則を再現する際の参照実装にすることを主な想定用途にしています。
 
 ![壁面走行の最小デモ: 接近・壁面接触・上昇・保持・下降を2つのカメラアングルで表示](docs/media/wall_demo.gif)
 
