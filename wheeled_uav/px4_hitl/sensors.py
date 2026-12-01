@@ -18,7 +18,8 @@ of the sensed world velocity since the previous sample, divided by the
 simulated time between the two samples. This is the mean acceleration over the
 sample interval, so it does not depend on how many physics steps lie between
 samples. The first sample after construction or ``reset()`` reports zero
-linear acceleration (gravity only).
+linear acceleration (gravity only). Gravity is the model's own
+(``model.opt.gravity``), so the specific force at rest matches the physics.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import mujoco
 import numpy as np
 
 AXIS_FLIP = np.diag([1.0, -1.0, -1.0])
-GRAVITY_W = np.array([0.0, 0.0, -9.80665])
+GRAVITY_W = np.array([0.0, 0.0, -9.80665])   # standard gravity; the extractor uses the model's (model.opt.gravity)
 SEA_LEVEL_HPA = 1013.25
 EARTH_RADIUS_M = 6378137.0
 
@@ -82,6 +83,7 @@ class HilSensorExtractor:
         origin_alt_m: float = 488.0,
     ):
         self._model = model
+        self._gravity_w = np.array(model.opt.gravity, dtype=float)
         self._mag_ned = np.asarray(mag_ned_gauss, dtype=float)
         self._origin_alt_m = float(origin_alt_m)
         self._adr = {
@@ -122,7 +124,7 @@ class HilSensorExtractor:
         self._prev_vel_w = vel_w
         self._prev_time = time_s
 
-        specific_force_body = r_wb.T @ (accel_w - GRAVITY_W)
+        specific_force_body = r_wb.T @ (accel_w - self._gravity_w)
         accel_frd = AXIS_FLIP @ specific_force_body
         gyro_frd = AXIS_FLIP @ (r_wb.T @ omega_w)
 

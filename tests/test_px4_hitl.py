@@ -14,6 +14,7 @@ from wheeled_uav.px4_hitl.bridge import (  # noqa: E402
     AutoSequence,
     HilConfig,
     HilStats,
+    SimulationResetError,
     _map_controls_to_ctrl,
     default_controls_to_ctrl,
     run_bridge,
@@ -102,6 +103,49 @@ class FakeLink:
         pass
 
 
+def _g(scene) -> float:
+    """The specific force at rest along FRD z: minus the model's gravity (the FRD z axis points down)."""
+    return float(scene.model.opt.gravity[2])
+
+
+def test_gravity_is_the_models_own(scene):
+    # The accelerometer used 9.80665 while the model used its own gravity (9.81 by default): a free fall read +0.0034 m/s^2
+    model, data = scene.model, scene.data
+    saved = model.opt.gravity.copy()
+    try:
+        model.opt.gravity[:] = [0.0, 0.0, -9.7]
+        mujoco.mj_resetData(model, data)
+        mujoco.mj_forward(model, data)
+        assert make_extractor(scene).sample(data).accel_frd == pytest.approx([0.0, 0.0, -9.7], abs=1e-9)
+    finally:
+        model.opt.gravity[:] = saved
+        mujoco.mj_resetData(model, data)
+        mujoco.mj_forward(model, data)
+
+
+def test_bridge_stops_when_the_simulation_resets(monkeypatch):
+    # After an unstable step MuJoCo resets the state to time 0: HIL_SENSOR time went back while ODOMETRY waited for
+    # its next send time from before the reset (no position for as long as the run had gone). The bridge now stops.
+    import wheeled_uav.px4_hitl.bridge as bridge_module
+
+    real_step = bridge_module.mujoco.mj_step
+    calls = {"n": 0}
+
+    def step_then_reset(model, data):
+        real_step(model, data)
+        calls["n"] += 1
+        if calls["n"] == 50:
+            bridge_module.mujoco.mj_resetData(model, data)
+
+    monkeypatch.setattr(bridge_module.mujoco, "mj_step", step_then_reset)
+    request = SimulationRequest(headless=True, duration_seconds=1.0, hold_until_first_command=False)
+    fake = FakeLink(controls=[0.3] * 4 + [0.0] * 12)
+    with pytest.raises(SimulationResetError, match="reset"):
+        run_bridge(HilConfig(device="FAKE", mode="ev"), request, link=fake)
+    times = [s.time_usec for s in fake.sensor_samples]
+    assert times == sorted(times)            # nothing was sent after the reset
+
+
 def test_static_sample_matches_gravity_and_frames(scene):
     model, data = scene.model, scene.data
     mujoco.mj_resetData(model, data)
@@ -110,7 +154,7 @@ def test_static_sample_matches_gravity_and_frames(scene):
     sample = extractor.sample(data)
 
     # 静止: 比力は FRD で (0,0,-g)、角速度ゼロ、クォータニオンは単位ノルム
-    assert sample.accel_frd == pytest.approx([0.0, 0.0, -9.80665], abs=0.05)
+    assert sample.accel_frd == pytest.approx([0.0, 0.0, _g(scene)], abs=0.05)
     assert np.linalg.norm(sample.gyro_frd) < 1e-6
     assert np.linalg.norm(sample.quat_ned) == pytest.approx(1.0, abs=1e-9)
     # NWU -> NED: z_up -> -z_down
@@ -156,7 +200,7 @@ def test_accel_is_mean_over_sample_interval_for_any_step_count(scene, every_n):
     physics_dt = float(scene.model.opt.timestep)
     samples = _samples_under_constant_accel(scene, accel_w, physics_dt, every_n, count=6)
     assert samples[0].quat_ned == pytest.approx([1.0, 0.0, 0.0, 0.0], abs=1e-9)   # level: body = world axes
-    expected = AXIS_FLIP @ (accel_w - np.array([0.0, 0.0, -9.80665]))
+    expected = AXIS_FLIP @ (accel_w - np.array(scene.model.opt.gravity))
     for sample in samples[1:]:
         assert sample.accel_frd == pytest.approx(expected, abs=1e-6)
 
@@ -166,7 +210,8 @@ def test_first_sample_and_reset_report_gravity_only(scene):
     physics_dt = float(scene.model.opt.timestep)
     first = _samples_under_constant_accel(scene, accel_w, physics_dt, every_n=2, count=1)[0]
     # 前のサンプルが無いので運動の加速度は 0（重力の分だけ）。いままでと同じ扱い
-    assert first.accel_frd == pytest.approx([0.0, 0.0, -9.80665], abs=1e-9)
+    g = _g(scene)
+    assert first.accel_frd == pytest.approx([0.0, 0.0, g], abs=1e-9)
 
     model, data = scene.model, scene.data
     dof = _free_joint_qvel_adr(scene)
@@ -177,13 +222,13 @@ def test_first_sample_and_reset_report_gravity_only(scene):
         data.qvel[dof + 2] = vz
         mujoco.mj_forward(model, data)
         moving = extractor.sample(data)
-    assert moving.accel_frd[2] == pytest.approx(-(3.0 + 9.80665), abs=1e-6)
+    assert moving.accel_frd[2] == pytest.approx(g - 3.0, abs=1e-6)
     extractor.reset()
     after_reset = extractor.sample(data)
-    assert after_reset.accel_frd == pytest.approx([0.0, 0.0, -9.80665], abs=1e-9)
+    assert after_reset.accel_frd == pytest.approx([0.0, 0.0, g], abs=1e-9)
     # 時刻が進んでいない 2 回目（同じ data を続けて読む）も 0 で割らない
     again = extractor.sample(data)
-    assert again.accel_frd == pytest.approx([0.0, 0.0, -9.80665], abs=1e-9)
+    assert again.accel_frd == pytest.approx([0.0, 0.0, g], abs=1e-9)
     mujoco.mj_resetData(model, data)
     mujoco.mj_forward(model, data)
 

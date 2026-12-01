@@ -76,6 +76,10 @@ class HilConfig:
     arm_max_attempts: int = 15
 
 
+class SimulationResetError(RuntimeError):
+    """MuJoCo reset the simulation (its time went backwards), so the closed loop cannot go on."""
+
+
 @dataclass
 class HilStats:
     steps: int = 0
@@ -350,7 +354,16 @@ def run_bridge(
                 if scene.extensions is not None:
                     # Extensions take no commands here (the board sends rotor outputs only).
                     scene.extensions.before_step(model, data)
+                time_before = float(data.time)
                 mujoco.mj_step(model, data)
+                if float(data.time) < time_before:
+                    # MuJoCo resets the state (time 0) when the simulation becomes unstable. HIL_SENSOR time would go
+                    # back to the start while ODOMETRY / HIL_GPS wait for their next send time from before the reset,
+                    # and the board's EKF would get no position until then. Stop instead of streaming on.
+                    raise SimulationResetError(
+                        f"the simulation reset at t={time_before:.3f} s (MuJoCo found it unstable); "
+                        "the HIL stream cannot continue with time going backwards"
+                    )
                 if plant_model is not None:
                     plant_model.restore(data)
                 if not fresh and stats.controls_applied_steps == 0:
