@@ -379,7 +379,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if command in ("identify", "predict", "excite"):
-        return _run_identification_command(command, arguments)
+        from .runtime.loop import SimulationResetError
+
+        try:
+            return _run_identification_command(command, arguments)
+        except SimulationResetError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
     if command == "convert-ulog":
         from .flightlog_ulog import convert_ulog
 

@@ -127,6 +127,15 @@ def test_simulate_command_reports_a_reset_in_one_line(capsys):
     assert capsys.readouterr().err == f"error: {error}\n"
 
 
+@pytest.mark.parametrize("arguments", [["excite", "--out", "flight.npz"], ["predict", "flight.npz"]], ids=["excite", "predict"])
+def test_identification_commands_report_a_reset_in_one_line(arguments, monkeypatch, capsys):
+    # excite and predict step the in-process Simulator: a reset in it ended them with a traceback.
+    error = SimulationResetError("the simulation reset at t=0.299 s (MuJoCo found it unstable)")
+    monkeypatch.setattr("wheeled_uav.cli._run_identification_command", Mock(side_effect=error))
+    assert main(arguments) == 1
+    assert capsys.readouterr().err == f"error: {error}\n"
+
+
 def test_hitl_entry_point_reports_a_reset_in_one_line(monkeypatch, capsys):
     error = SimulationResetError("the simulation reset at t=0.299 s (MuJoCo found it unstable)")
     monkeypatch.setattr("wheeled_uav.px4_hitl.__main__.run_bridge", Mock(side_effect=error))
