@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import sys
 
-from .bridge import HilConfig, run_bridge, run_check_link, run_diagnose
+from .bridge import HilConfig, SimulationResetError, run_bridge, run_check_link, run_diagnose
 from ..runtime.scene import SimulationRequest
 
 
@@ -76,7 +77,11 @@ def main() -> int:
             return viewers.enter_context(open_passive_viewer(model, data))
 
     with viewers:  # closes the viewer and waits for its window to go before the process exits
-        stats = run_bridge(config, request, viewer_handle_factory=viewer_factory)
+        try:
+            stats = run_bridge(config, request, viewer_handle_factory=viewer_factory)
+        except SimulationResetError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
     print(
         f"finished: steps={stats.steps} sensor_sent={stats.sensor_sent} gps_sent={stats.gps_sent} "
         f"odom_sent={stats.odom_sent} ctrl_msgs={stats.controls_received} "

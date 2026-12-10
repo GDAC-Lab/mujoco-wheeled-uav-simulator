@@ -191,7 +191,8 @@ class ParallelPhysics:
             data.qpos[combined.qpos] = world_data.qpos[world.qpos]
             data.qvel[combined.qvel] = world_data.qvel[world.qvel]
             data.sensordata[combined.sensors] = world_data.sensordata[world.sensors]
-        data.time = self._datas[0].time
+        # The worlds keep one time unless MuJoCo reset one of them (unstable): the earliest time shows that reset.
+        data.time = min(world_data.time for world_data in self._datas)
         self._check_separation(data)
 
     def contact_reports(self, surface_evaluator: SurfaceEvaluator | None, include_details: bool) -> list[dict[str, Any]]:

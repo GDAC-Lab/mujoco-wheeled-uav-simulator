@@ -37,11 +37,16 @@ from .state_publisher import StatePayloadPublisher
 from .visuals import FrameRecorder, WallOverlayAnimator, configure_viewer, open_passive_viewer
 
 __all__ = [
+    "SimulationResetError",
     "SimulationRuntime",
     "run_headless_loop",
     "run_simulation",
     "run_viewer_loop",
 ]
+
+
+class SimulationResetError(RuntimeError):
+    """MuJoCo reset the simulation (its time went backwards), so the closed loop cannot go on."""
 
 
 class SimulationRuntime:
@@ -130,7 +135,9 @@ class SimulationRuntime:
         self.command_dispatcher.refresh_body_wrenches(scene.data)
         self.actuator_model.apply(scene.data)
         self.overlay_animator.update(scene.data, active)
+        time_before = float(scene.data.time)
         self.parallel_physics.step(scene.data, nstep)
+        self._raise_if_reset(time_before)
         self.actuator_model.restore(scene.data)
         self.step_wall_seconds += time.perf_counter() - started
 
@@ -157,16 +164,28 @@ class SimulationRuntime:
             self.extensions.before_step(scene.model, scene.data)
         self.overlay_animator.update(scene.data, active)
         self.frame_recorder.capture(scene.data, active)
+        time_before = float(scene.data.time)
         if self.parallel_physics is None:
             mujoco.mj_step(scene.model, scene.data)
         else:
             self.parallel_physics.step(scene.data, 1)
+        self._raise_if_reset(time_before)
         if self.plant is not None:
             self.plant.restore(scene.data)
         self.actuator_model.restore(scene.data)
         if self.plant is not None:
             self.plant.record(scene.data)
         self.step_wall_seconds += time.perf_counter() - started
+
+    def _raise_if_reset(self, time_before: float) -> None:
+        # MuJoCo resets the state (time 0, the vehicles at the model's default pose) when the simulation becomes
+        # unstable. The loops would go on from there: the vehicles jump back and the time starts again, so a run
+        # bounded by duration_seconds that keeps going unstable never ends. Stop instead.
+        if float(self.scene.data.time) < time_before:
+            raise SimulationResetError(
+                f"the simulation reset at t={time_before:.3f} s (MuJoCo found it unstable); "
+                "the run cannot continue with time going backwards"
+            )
 
     def actuator_snapshot(self):
         """Commanded and applied rotor thrusts for the actuator log: the plant's rotor model when it has one."""

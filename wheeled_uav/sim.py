@@ -158,6 +158,8 @@ class Simulator:
         an optional world-frame [fx, fy, fz, tx, ty, tz] per UAV, as in a command packet.
         ``extensions``: {extension name: command} for the scene's extensions, as the
         ``extensions`` field of a command packet (docs/EXTENSIONS.md).
+        Raises SimulationResetError (wheeled_uav.runtime.loop) when MuJoCo resets the
+        simulation because it became unstable; reset() starts a new run.
         """
         runtime = self.runtime
         thrusts = np.asarray(rotor_thrusts, dtype=float)

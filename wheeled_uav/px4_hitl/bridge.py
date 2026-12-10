@@ -23,6 +23,7 @@ from ..timing import StepPacer, high_resolution_os_timer
 from ..runtime.aerodynamics import AerodynamicsModel
 from ..plant import PlantModel
 from ..runtime.fidelity import ActuatorModel
+from ..runtime.loop import SimulationResetError
 from ..runtime.scene import SimulationRequest, load_simulation_scene, resolve_seed
 from .link import MAV_CMD_COMPONENT_ARM_DISARM, MAV_CMD_NAV_TAKEOFF, MAV_RESULT_TEXT
 from .sensors import HilSensorExtractor, gps_from_ned
@@ -74,10 +75,6 @@ class HilConfig:
     takeoff_after_arm_s: float = 2.0
     command_retry_s: float = 1.0
     arm_max_attempts: int = 15
-
-
-class SimulationResetError(RuntimeError):
-    """MuJoCo reset the simulation (its time went backwards), so the closed loop cannot go on."""
 
 
 @dataclass

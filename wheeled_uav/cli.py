@@ -16,6 +16,7 @@ Heavy imports (MuJoCo) are deferred into the subcommand handlers so that
 from __future__ import annotations
 
 import argparse
+import sys
 from importlib.metadata import PackageNotFoundError, version
 
 from .paths import DEFAULT_GENERATED_XML_DIR, REPO_ROOT
@@ -314,30 +315,35 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "simulate":
         from .runtime import SimulationRequest, run_simulation
+        from .runtime.loop import SimulationResetError
 
-        run_simulation(
-            SimulationRequest(
-                instance_id=arguments.instance_id,
-                recv_port=arguments.recv_port,
-                send_port=arguments.send_port,
-                bind_ip=arguments.bind_ip or "127.0.0.1",
-                state_target_ip=arguments.state_target_ip or "127.0.0.1",
-                num_uavs=arguments.num_uavs,
-                spawn_radius=arguments.spawn_radius,
-                params_path=resolve_params_file(arguments.params_file, arguments.preset),
-                template_path=arguments.xml_template_file,
-                generated_xml_dir=arguments.generated_xml_dir,
-                fidelity_mode=arguments.fidelity_mode,
-                pacing_mode=arguments.pacing_mode,
-                headless=arguments.headless,
-                duration_seconds=arguments.duration_seconds,
-                record_path=arguments.record,
-                hold_until_first_command=arguments.hold_until_first_command,
-                physics_threads=arguments.physics_threads,
-                state_format=arguments.state_format,
-                seed=arguments.seed,
+        try:
+            run_simulation(
+                SimulationRequest(
+                    instance_id=arguments.instance_id,
+                    recv_port=arguments.recv_port,
+                    send_port=arguments.send_port,
+                    bind_ip=arguments.bind_ip or "127.0.0.1",
+                    state_target_ip=arguments.state_target_ip or "127.0.0.1",
+                    num_uavs=arguments.num_uavs,
+                    spawn_radius=arguments.spawn_radius,
+                    params_path=resolve_params_file(arguments.params_file, arguments.preset),
+                    template_path=arguments.xml_template_file,
+                    generated_xml_dir=arguments.generated_xml_dir,
+                    fidelity_mode=arguments.fidelity_mode,
+                    pacing_mode=arguments.pacing_mode,
+                    headless=arguments.headless,
+                    duration_seconds=arguments.duration_seconds,
+                    record_path=arguments.record,
+                    hold_until_first_command=arguments.hold_until_first_command,
+                    physics_threads=arguments.physics_threads,
+                    state_format=arguments.state_format,
+                    seed=arguments.seed,
+                )
             )
-        )
+        except SimulationResetError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
         return 0
     if command == "check-model":
         from .runtime import SimulationRequest, validate_model
