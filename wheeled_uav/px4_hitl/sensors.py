@@ -31,7 +31,6 @@ import mujoco
 import numpy as np
 
 AXIS_FLIP = np.diag([1.0, -1.0, -1.0])
-GRAVITY_W = np.array([0.0, 0.0, -9.80665])   # standard gravity; the extractor uses the model's (model.opt.gravity)
 SEA_LEVEL_HPA = 1013.25
 EARTH_RADIUS_M = 6378137.0
 
