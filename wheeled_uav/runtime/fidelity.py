@@ -114,6 +114,7 @@ class ActuatorModel:
 
     def __init__(self, model: mujoco.MjModel, fidelity: FidelityConfig, thrust_coefficient: float):
         self._fidelity = fidelity
+        self._is_hil = fidelity.mode == "hil"
         self._timestep = float(model.opt.timestep)
         self._thrust_coefficient = float(thrust_coefficient)
         self._applied_ctrl = np.zeros(model.nu, dtype=float)
@@ -121,9 +122,14 @@ class ActuatorModel:
         self._initialized = False
 
     def apply(self, data: mujoco.MjData) -> None:
-        self._requested_ctrl = np.array(data.ctrl, copy=True)
+        if not self._is_hil:
+            np.copyto(self._requested_ctrl, data.ctrl)
+            np.copyto(self._applied_ctrl, data.ctrl)
+            self._initialized = True
+            return
+        np.copyto(self._requested_ctrl, data.ctrl)
         if not self._initialized:
-            self._applied_ctrl = np.array(data.ctrl, copy=True)
+            np.copyto(self._applied_ctrl, data.ctrl)
             self._initialized = True
         self._applied_ctrl = apply_actuator_dynamics_step(
             self._requested_ctrl,
@@ -142,6 +148,8 @@ class ActuatorModel:
         the next ``apply`` would read the applied value as the request and
         the lag would advance only once per received command.
         """
+        if not self._is_hil:
+            return
         data.ctrl[:] = self._requested_ctrl
 
     def snapshot(self) -> ActuatorSnapshot:

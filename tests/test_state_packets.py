@@ -168,3 +168,28 @@ def test_a_json_packet_too_large_for_one_datagram_names_the_binary_format(tmp_pa
 
     with pytest.raises(ValueError, match='state_format to "binary"'):
         publisher._dispatch(None, "127.0.0.1", 0, b"x" * 65508, 0)
+
+
+@pytest.mark.parametrize("num_uavs", [1, 3])
+def test_binary_fast_path_matches_json_to_binary_encode_byte_for_byte(tmp_path, num_uavs):
+    scene = load_simulation_scene(
+        SimulationRequest(num_uavs=num_uavs, generated_xml_dir=tmp_path, headless=True)
+    )
+    scene.data.ctrl[:] = 0.0
+    mujoco.mj_step(scene.model, scene.data, nstep=100)
+
+    binary_payload = build_state_payload(scene, 0.95, sequence=7, wall_time_send_ns=123456, state_format="binary")
+    json_payload = json.loads(
+        build_state_payload(scene, 0.95, sequence=7, wall_time_send_ns=123456, state_format="json").decode("utf-8")
+    )
+    if num_uavs == 1:
+        uav_states = [{k: v for k, v in json_payload.items() if k not in {"protocol_version", "sequence", "wall_time_send_ns", "fidelity_mode", "sim_time"}}]
+        uav_states[0]["contacts"] = []
+    else:
+        uav_states = [dict(uav, contacts=[]) for uav in json_payload["uavs"]]
+    packet_meta = {
+        k: json_payload[k]
+        for k in ("protocol_version", "sequence", "wall_time_send_ns", "fidelity_mode", "sim_time")
+    }
+    assert binary_payload == encode_state_packet(packet_meta, uav_states)
+

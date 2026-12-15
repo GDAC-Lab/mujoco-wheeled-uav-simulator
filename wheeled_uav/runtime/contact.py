@@ -8,6 +8,7 @@ than with vehicles x contacts.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -199,16 +200,28 @@ def build_contact_reports(
     if attribution is None:
         attribution = build_contact_attribution(model, uav_specs)
     uav_count = len(uav_specs)
+    ncon = int(data.ncon)
+    if ncon == 0:
+        return [
+            _finish_report(_initialize_contact_summary(), _build_contact_group_summaries(), [])
+            for _ in range(uav_count)
+        ]
     overall_summaries = [_initialize_contact_summary() for _ in range(uav_count)]
     group_summaries = [_build_contact_group_summaries() for _ in range(uav_count)]
     contact_records: list[list[dict[str, object]]] = [[] for _ in range(uav_count)]
     owner = attribution.geom_owner
+    left_wheel_geoms = attribution.left_wheel_geoms
+    right_wheel_geoms = attribution.right_wheel_geoms
+    surface_geom = attribution.surface_geom
+    wall_geom = attribution.wall_geom
     contact_wrench = np.zeros(6, dtype=float)
     contacts = data.contact
     geom1_ids = contacts.geom1
     geom2_ids = contacts.geom2
+    mj_contact_force = mujoco.mj_contactForce
+    hypot = math.hypot
 
-    for contact_index in range(data.ncon):
+    for contact_index in range(ncon):
         geom1 = int(geom1_ids[contact_index])
         geom2 = int(geom2_ids[contact_index])
         owner1 = owner[geom1]
@@ -223,11 +236,12 @@ def build_contact_reports(
             owners = (min(owner1, owner2), max(owner1, owner2))
 
         contact_wrench.fill(0.0)
-        mujoco.mj_contactForce(model, data, contact_index, contact_wrench)
-        force_magnitude = float(np.linalg.norm(contact_wrench[:3]))
-        normal_force = float(abs(contact_wrench[0]))
-        touches_surface = attribution.surface_geom in (geom1, geom2)
-        touches_wall = attribution.wall_geom in (geom1, geom2)
+        mj_contact_force(model, data, contact_index, contact_wrench)
+        fx = float(contact_wrench[0])
+        force_magnitude = hypot(fx, float(contact_wrench[1]), float(contact_wrench[2]))
+        normal_force = abs(fx)
+        touches_surface = geom1 == surface_geom or geom2 == surface_geom
+        touches_wall = geom1 == wall_geom or geom2 == wall_geom
         record = None
         if include_details:
             record = _build_contact_record(
@@ -245,9 +259,11 @@ def build_contact_reports(
         for uav_index in owners:
             groups = group_summaries[uav_index]
             _accumulate_contact_summary(overall_summaries[uav_index], force_magnitude, normal_force)
-            if attribution.left_wheel_geoms[uav_index] in (geom1, geom2):
+            lw = left_wheel_geoms[uav_index]
+            if geom1 == lw or geom2 == lw:
                 _accumulate_contact_summary(groups["left_wheel"], force_magnitude, normal_force)
-            if attribution.right_wheel_geoms[uav_index] in (geom1, geom2):
+            rw = right_wheel_geoms[uav_index]
+            if geom1 == rw or geom2 == rw:
                 _accumulate_contact_summary(groups["right_wheel"], force_magnitude, normal_force)
             if touches_surface:
                 _accumulate_contact_summary(groups["surface"], force_magnitude, normal_force)

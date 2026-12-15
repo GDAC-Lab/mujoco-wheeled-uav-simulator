@@ -14,7 +14,7 @@ import numpy as np
 
 from ..clock import wall_time_ns
 from ..protocol import build_packet_metadata
-from ..state_packets import encode_state_packet
+from ..state_packets import encode_state_packet, encode_state_packet_rows
 from ..types import SensorLayout, UAVModelSpec
 from .contact import build_contact_reports
 from ..plant import MeasuredState, PlantModel
@@ -37,6 +37,54 @@ class PendingDatagram:
     payload: bytes
 
 
+def _read_uav_kinematics(
+    sensordata: np.ndarray,
+    sensor_layout: SensorLayout,
+    fidelity,
+    sensor_rng: np.random.Generator | None,
+    measurement: MeasuredState | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    true_position = sensordata[sensor_layout.position]
+    true_linear_velocity = sensordata[sensor_layout.linear_velocity]
+    true_angular_velocity_world = sensordata[sensor_layout.angular_velocity]
+    true_rotation_matrix = np.empty((3, 3), dtype=float)
+    true_rotation_matrix[:, 0] = sensordata[sensor_layout.x_axis]
+    true_rotation_matrix[:, 1] = sensordata[sensor_layout.y_axis]
+    true_rotation_matrix[:, 2] = sensordata[sensor_layout.z_axis]
+    if measurement is not None:
+        # The plant's sensor model (delays, noise, bias, dropouts) replaces the HIL noise.
+        position = measurement.position
+        linear_velocity = measurement.velocity
+        angular_velocity_world = measurement.angular_velocity_world
+        rotation_matrix = measurement.rotation_matrix
+    elif fidelity.mode == "hil":
+        position, linear_velocity, angular_velocity_world, rotation_matrix = apply_sensor_fidelity(
+            true_position,
+            true_linear_velocity,
+            true_angular_velocity_world,
+            true_rotation_matrix,
+            fidelity,
+            sensor_rng,
+        )
+    else:
+        position = true_position
+        linear_velocity = true_linear_velocity
+        angular_velocity_world = true_angular_velocity_world
+        rotation_matrix = true_rotation_matrix
+    angular_velocity_body = rotation_matrix.T @ angular_velocity_world
+    return (
+        position,
+        linear_velocity,
+        angular_velocity_world,
+        angular_velocity_body,
+        rotation_matrix,
+        true_position,
+        true_linear_velocity,
+        true_angular_velocity_world,
+        true_rotation_matrix,
+    )
+
+
 def _build_uav_state(
     scene: SimulationScene,
     sensor_layout: SensorLayout,
@@ -50,33 +98,17 @@ def _build_uav_state(
     plant_entry: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     data, fidelity = scene.data, scene.fidelity
-    true_position = np.array(data.sensordata[sensor_layout.position], copy=True)
-    true_linear_velocity = np.array(data.sensordata[sensor_layout.linear_velocity], copy=True)
-    true_angular_velocity_world = np.array(data.sensordata[sensor_layout.angular_velocity], copy=True)
-    true_rotation_matrix = np.column_stack(
-        (
-            data.sensordata[sensor_layout.x_axis],
-            data.sensordata[sensor_layout.y_axis],
-            data.sensordata[sensor_layout.z_axis],
-        )
-    )
-    if measurement is not None:
-        # The plant's sensor model (delays, noise, bias, dropouts) replaces the HIL noise.
-        position = measurement.position
-        linear_velocity = measurement.velocity
-        angular_velocity_world = measurement.angular_velocity_world
-        rotation_matrix = measurement.rotation_matrix
-    else:
-        position, linear_velocity, angular_velocity_world, rotation_matrix = apply_sensor_fidelity(
-            true_position,
-            true_linear_velocity,
-            true_angular_velocity_world,
-            true_rotation_matrix,
-            fidelity,
-            sensor_rng,
-        )
-    angular_velocity_body = rotation_matrix.T @ angular_velocity_world
-    true_angular_velocity_body = true_rotation_matrix.T @ true_angular_velocity_world
+    (
+        position,
+        linear_velocity,
+        angular_velocity_world,
+        angular_velocity_body,
+        rotation_matrix,
+        true_position,
+        true_linear_velocity,
+        true_angular_velocity_world,
+        true_rotation_matrix,
+    ) = _read_uav_kinematics(data.sensordata, sensor_layout, fidelity, sensor_rng, measurement)
 
     uav_state: dict[str, object] = {
         "name": uav_spec.name,
@@ -115,6 +147,10 @@ def _build_uav_state(
     if plant_entry is not None:
         uav_state["plant"] = plant_entry
     if fidelity.logging.log_sensor_truth:
+        if rotation_matrix is true_rotation_matrix and angular_velocity_world is true_angular_velocity_world:
+            true_angular_velocity_body = angular_velocity_body
+        else:
+            true_angular_velocity_body = true_rotation_matrix.T @ true_angular_velocity_world
         uav_state["sensor_truth"] = {
             "position": true_position.tolist(),
             "velocity": true_linear_velocity.tolist(),
@@ -123,6 +159,50 @@ def _build_uav_state(
             "rotation_matrix": true_rotation_matrix.reshape(-1).tolist(),
         }
     return uav_state
+
+
+def _build_binary_row(
+    sensordata: np.ndarray,
+    sensor_layout: SensorLayout,
+    fidelity,
+    sensor_rng: np.random.Generator | None,
+    contact_report: dict[str, Any],
+    measurement: MeasuredState | None,
+) -> tuple[float, ...]:
+    if contact_report["contacts"]:
+        raise ValueError(
+            "binary state packets carry no per-contact details and no actuator, sensor-truth or "
+            "aerodynamics logs; turn those off or use the JSON state format (found ['contacts'])"
+        )
+    position, linear_velocity, angular_velocity_world, angular_velocity_body, rotation_matrix, *_ = _read_uav_kinematics(
+        sensordata, sensor_layout, fidelity, sensor_rng, measurement
+    )
+    lw = contact_report["left_wheel"]
+    rw = contact_report["right_wheel"]
+    sf = contact_report["surface"]
+    wl = contact_report["wall"]
+    return (
+        float(position[0]), float(position[1]), float(position[2]),
+        float(linear_velocity[0]), float(linear_velocity[1]), float(linear_velocity[2]),
+        float(angular_velocity_world[0]), float(angular_velocity_world[1]), float(angular_velocity_world[2]),
+        float(angular_velocity_body[0]), float(angular_velocity_body[1]), float(angular_velocity_body[2]),
+        float(rotation_matrix[0, 0]), float(rotation_matrix[0, 1]), float(rotation_matrix[0, 2]),
+        float(rotation_matrix[1, 0]), float(rotation_matrix[1, 1]), float(rotation_matrix[1, 2]),
+        float(rotation_matrix[2, 0]), float(rotation_matrix[2, 1]), float(rotation_matrix[2, 2]),
+        float(contact_report["count"]),
+        float(contact_report["total_force_magnitude"]),
+        float(contact_report["max_force_magnitude"]),
+        float(contact_report["total_normal_force"]),
+        float(contact_report["max_normal_force"]),
+        float(lw["count"]), float(lw["total_force_magnitude"]), float(lw["max_force_magnitude"]),
+        float(lw["total_normal_force"]), float(lw["max_normal_force"]),
+        float(rw["count"]), float(rw["total_force_magnitude"]), float(rw["max_force_magnitude"]),
+        float(rw["total_normal_force"]), float(rw["max_normal_force"]),
+        float(sf["count"]), float(sf["total_force_magnitude"]), float(sf["max_force_magnitude"]),
+        float(sf["total_normal_force"]), float(sf["max_normal_force"]),
+        float(wl["count"]), float(wl["total_force_magnitude"]), float(wl["max_force_magnitude"]),
+        float(wl["total_normal_force"]), float(wl["max_normal_force"]),
+    )
 
 
 def build_state_payload(
@@ -162,6 +242,48 @@ def build_state_payload(
             include_details=scene.fidelity.logging.include_contact_details and state_format == "json",
             attribution=scene.contact_attribution,
         )
+    packet: dict[str, object] = {
+        **build_packet_metadata(
+            sequence=sequence,
+            wall_time_send_ns=wall_time_send_ns,
+            fidelity_mode=scene.fidelity.mode,
+        ),
+        "sim_time": scene.data.time,
+    }
+    if timing is not None:
+        packet["timing"] = timing
+    if extension_states:
+        packet["extensions"] = extension_states
+
+    if state_format == "binary":
+        if extension_states:
+            raise ValueError("binary state packets carry no extension states; use the JSON state format")
+        logging = scene.fidelity.logging
+        if (
+            not (actuator_snapshot is not None and logging.log_actuator_stats)
+            and not logging.log_sensor_truth
+            and aero_snapshot is None
+        ):
+            sensordata = scene.data.sensordata
+            fidelity = scene.fidelity
+            rows = [
+                _build_binary_row(
+                    sensordata,
+                    sensor_layout,
+                    fidelity,
+                    sensor_rng,
+                    contact_reports[uav_index],
+                    None if measurements is None else measurements[uav_index],
+                )
+                for uav_index, sensor_layout in enumerate(scene.sensor_layouts)
+            ]
+            return encode_state_packet_rows(
+                packet,
+                [uav_spec.name for uav_spec in scene.uav_specs],
+                rows,
+                instance_id=int(scene.request.instance_id),
+                realtime_factor=float(realtime_factor),
+            )
     plant_entries: list[dict[str, Any] | None] = [None] * len(scene.uav_specs)
     if state_format != "binary" and (plant_snapshot is not None or measurements is not None):
         # The per-UAV "plant" block (JSON only): the plant's snapshot and the measurement's age.
@@ -185,22 +307,8 @@ def build_state_payload(
         )
         for uav_index, (sensor_layout, uav_spec) in enumerate(zip(scene.sensor_layouts, scene.uav_specs, strict=True))
     ]
-    packet: dict[str, object] = {
-        **build_packet_metadata(
-            sequence=sequence,
-            wall_time_send_ns=wall_time_send_ns,
-            fidelity_mode=scene.fidelity.mode,
-        ),
-        "sim_time": scene.data.time,
-    }
-    if timing is not None:
-        packet["timing"] = timing
-    if extension_states:
-        packet["extensions"] = extension_states
 
     if state_format == "binary":
-        if extension_states:
-            raise ValueError("binary state packets carry no extension states; use the JSON state format")
         return encode_state_packet(packet, uav_states)
     if len(uav_states) == 1:
         return json.dumps(
