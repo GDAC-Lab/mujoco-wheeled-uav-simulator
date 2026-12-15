@@ -167,23 +167,161 @@ classdef simulation_logger < handle
             if nargin < 5
                 extension_status = struct();
             end
-            next_index = obj.count + 1;
-            obj.ensure_capacity(next_index);
+            k = obj.count + 1;
+            obj.ensure_capacity(k);
 
-            row = build_sample_row(state, control_command, target_position);
-            row = add_extension_row(row, obj.extension, extension_status);
-            channel_names = fieldnames(row);
-            for channel_index = 1:numel(channel_names)
-                channel_name = channel_names{channel_index};
-                if iscell(obj.buffers.(channel_name))
-                    obj.buffers.(channel_name){next_index, 1} = row.(channel_name);
+            % Write static field names directly onto obj.buffers (refcount = 1
+            % avoids copy-on-write on the preallocated arrays) instead of
+            % building a 52-field struct and looping over dynamic fieldnames.
+            % Core state kinematics
+            t_sim = double(state.time);
+            obj.buffers.time(k) = t_sim;
+            if isfield(state, 'realtime_factor')
+                obj.buffers.realtime_factor(k) = double(state.realtime_factor);
+            else
+                obj.buffers.realtime_factor(k) = 0.0;
+            end
+            obj.buffers.position(k, :) = reshape(double(state.position), 1, 3);
+            obj.buffers.velocity(k, :) = reshape(double(state.velocity), 1, 3);
+            obj.buffers.angular_velocity_body(k, :) = reshape(double(state.angular_velocity_body), 1, 3);
+            obj.buffers.angular_velocity_world(k, :) = reshape(double(state.angular_velocity_world), 1, 3);
+            obj.buffers.rotation_matrix(k, :) = reshape(double(state.rotation_matrix), 1, 9);
+            obj.buffers.target_position(k, :) = reshape(double(target_position), 1, 3);
+
+            % State network metadata (buffers pre-filled with NaN)
+            if isfield(state, 'packet_metrics') && isstruct(state.packet_metrics)
+                pm = state.packet_metrics;
+                obj.buffers.state_protocol_version(k) = get_struct_numeric(pm, 'protocol_version', 1.0);
+                obj.buffers.state_sequence(k) = get_struct_numeric(pm, 'sequence', NaN);
+                obj.buffers.state_wall_time_send_ns(k) = get_struct_numeric(pm, 'wall_time_send_ns', NaN);
+                obj.buffers.state_age_ms(k) = get_struct_numeric(pm, 'age_ms', NaN);
+                obj.buffers.state_fidelity_mode{k, 1} = get_struct_char(pm, 'fidelity_mode', '');
+            else
+                obj.buffers.state_protocol_version(k) = 1.0;
+                obj.buffers.state_fidelity_mode{k, 1} = '';
+            end
+
+            % Optional sensor truth (buffers already NaN when absent)
+            if isfield(state, 'sensor_truth') && isstruct(state.sensor_truth)
+                truth = state.sensor_truth;
+                obj.buffers.sensor_truth_position(k, :) = get_struct_row_vector(truth, 'position', 3);
+                obj.buffers.sensor_truth_velocity(k, :) = get_struct_row_vector(truth, 'velocity', 3);
+                obj.buffers.sensor_truth_angular_velocity_body(k, :) = get_struct_row_vector(truth, 'angular_velocity_body', 3);
+                obj.buffers.sensor_truth_angular_velocity_world(k, :) = get_struct_row_vector(truth, 'angular_velocity_world', 3);
+                obj.buffers.sensor_truth_rotation_matrix(k, :) = get_struct_row_vector(truth, 'rotation_matrix', 9);
+            end
+
+            % Optional actuator telemetry (buffers already NaN when absent)
+            if isfield(state, 'actuator') && isstruct(state.actuator)
+                act = state.actuator;
+                obj.buffers.actuator_requested_rotor_thrusts(k, :) = get_struct_row_vector(act, 'requested_rotor_thrusts', 4);
+                obj.buffers.actuator_applied_rotor_thrusts(k, :) = get_struct_row_vector(act, 'applied_rotor_thrusts', 4);
+                obj.buffers.actuator_tracking_error(k, :) = get_struct_row_vector(act, 'tracking_error', 4);
+            end
+
+            % Control command & command metadata (buffers already NaN when absent)
+            if isnumeric(control_command)
+                obj.buffers.rotor_thrusts(k, :) = reshape(double(control_command), 1, 4);
+                obj.buffers.command_protocol_version(k) = 1.0;
+                obj.buffers.command_fidelity_mode{k, 1} = '';
+            elseif isstruct(control_command)
+                if isfield(control_command, 'rotor_thrusts')
+                    obj.buffers.rotor_thrusts(k, :) = reshape(double(control_command.rotor_thrusts), 1, 4);
+                end
+                if isfield(control_command, 'rotor_omega')
+                    obj.buffers.rotor_omega(k, :) = reshape(double(control_command.rotor_omega), 1, 4);
+                end
+                if isfield(control_command, 'packet_metadata') && isstruct(control_command.packet_metadata)
+                    md = control_command.packet_metadata;
+                    obj.buffers.command_protocol_version(k) = get_struct_numeric(md, 'protocol_version', 1.0);
+                    obj.buffers.command_sequence(k) = get_struct_numeric(md, 'sequence', NaN);
+                    obj.buffers.command_source_state_sequence(k) = get_struct_numeric(md, 'source_state_sequence', NaN);
+                    obj.buffers.command_wall_time_send_ns(k) = get_struct_numeric(md, 'wall_time_send_ns', NaN);
+                    obj.buffers.command_fidelity_mode{k, 1} = get_struct_char(md, 'fidelity_mode', '');
                 else
-                    obj.buffers.(channel_name)(next_index, :) = row.(channel_name);
+                    obj.buffers.command_protocol_version(k) = 1.0;
+                    obj.buffers.command_fidelity_mode{k, 1} = '';
+                end
+                if isfield(control_command, 'runtime_metrics') && isstruct(control_command.runtime_metrics)
+                    rm = control_command.runtime_metrics;
+                    obj.buffers.controller_compute_ms(k) = get_struct_numeric(rm, 'controller_compute_ms', NaN);
+                    obj.buffers.state_sequence_gap(k) = get_struct_numeric(rm, 'state_sequence_gap', NaN);
+                end
+            else
+                error('uavsim:badControlCommand', 'control_command must be numeric or struct.');
+            end
+
+            % Contact summary & details
+            if isfield(state, 'contact_summary') && isstruct(state.contact_summary)
+                cs = state.contact_summary;
+                if isfield(cs, 'count'); obj.buffers.contact_count(k) = double(cs.count); end
+                obj.buffers.total_contact_force_magnitude(k) = field_or_zero(cs, 'total_force_magnitude');
+                obj.buffers.max_contact_force_magnitude(k) = field_or_zero(cs, 'max_force_magnitude');
+                obj.buffers.total_contact_normal_force(k) = field_or_zero(cs, 'total_normal_force');
+                obj.buffers.max_contact_normal_force(k) = field_or_zero(cs, 'max_normal_force');
+                [c0, tf0, tn0, mn0] = extract_contact_group(cs, 'left_wheel');
+                obj.buffers.left_wheel_contact_count(k) = c0;
+                obj.buffers.left_wheel_total_force_magnitude(k) = tf0;
+                obj.buffers.left_wheel_total_normal_force(k) = tn0;
+                obj.buffers.left_wheel_max_normal_force(k) = mn0;
+                [c0, tf0, tn0, mn0] = extract_contact_group(cs, 'right_wheel');
+                obj.buffers.right_wheel_contact_count(k) = c0;
+                obj.buffers.right_wheel_total_force_magnitude(k) = tf0;
+                obj.buffers.right_wheel_total_normal_force(k) = tn0;
+                obj.buffers.right_wheel_max_normal_force(k) = mn0;
+                [c0, tf0, tn0, mn0] = extract_contact_group(cs, 'surface');
+                obj.buffers.surface_contact_count(k) = c0;
+                obj.buffers.surface_total_force_magnitude(k) = tf0;
+                obj.buffers.surface_total_normal_force(k) = tn0;
+                obj.buffers.surface_max_normal_force(k) = mn0;
+                [c0, tf0, tn0, mn0] = extract_contact_group(cs, 'wall');
+                obj.buffers.wall_contact_count(k) = c0;
+                obj.buffers.wall_total_force_magnitude(k) = tf0;
+                obj.buffers.wall_total_normal_force(k) = tn0;
+                obj.buffers.wall_max_normal_force(k) = mn0;
+            else
+                obj.buffers.total_contact_force_magnitude(k) = 0.0;
+                obj.buffers.max_contact_force_magnitude(k) = 0.0;
+                obj.buffers.total_contact_normal_force(k) = 0.0;
+                obj.buffers.max_contact_normal_force(k) = 0.0;
+                obj.buffers.left_wheel_total_force_magnitude(k) = 0.0;
+                obj.buffers.left_wheel_total_normal_force(k) = 0.0;
+                obj.buffers.left_wheel_max_normal_force(k) = 0.0;
+                obj.buffers.right_wheel_total_force_magnitude(k) = 0.0;
+                obj.buffers.right_wheel_total_normal_force(k) = 0.0;
+                obj.buffers.right_wheel_max_normal_force(k) = 0.0;
+                obj.buffers.surface_total_force_magnitude(k) = 0.0;
+                obj.buffers.surface_total_normal_force(k) = 0.0;
+                obj.buffers.surface_max_normal_force(k) = 0.0;
+                obj.buffers.wall_total_force_magnitude(k) = 0.0;
+                obj.buffers.wall_total_normal_force(k) = 0.0;
+                obj.buffers.wall_max_normal_force(k) = 0.0;
+            end
+            obj.buffers.contact_details{k, 1} = get_contact_details(state);
+
+            % Optional caller-registered extension channels (buffers already NaN)
+            if ~isempty(obj.extension.group_name) && isstruct(extension_status)
+                ext_channels = obj.extension.channels;
+                ext_buf_names = obj.extension.buffer_names;
+                for channel_index = 1:size(ext_channels, 1)
+                    channel_name = ext_channels{channel_index, 1};
+                    if isfield(extension_status, channel_name)
+                        raw = extension_status.(channel_name);
+                        if ~isempty(raw)
+                            channel_width = ext_channels{channel_index, 2};
+                            raw_value = reshape(double(raw), 1, []);
+                            if channel_width == 1
+                                obj.buffers.(ext_buf_names{channel_index})(k, 1) = raw_value(1);
+                            elseif numel(raw_value) == channel_width
+                                obj.buffers.(ext_buf_names{channel_index})(k, :) = raw_value;
+                            end
+                        end
+                    end
                 end
             end
 
-            obj.last_simulation_time = double(state.time);
-            obj.count = next_index;
+            obj.last_simulation_time = t_sim;
+            obj.count = k;
         end
 
         function save_snapshot(obj, simulation_time, reason)
@@ -360,7 +498,7 @@ end
 function extension = normalize_extension(extension_input)
 % Validate/normalize the constructor's extension definition. Inactive when no
 % group is given: group_name '' and an empty channel list.
-extension = struct('group_name', '', 'channels', {cell(0, 2)});
+extension = struct('group_name', '', 'channels', {cell(0, 2)}, 'buffer_names', {cell(0, 1)});
 if ~isstruct(extension_input) || ~isfield(extension_input, 'group_name')
     return;
 end
@@ -378,7 +516,9 @@ end
 if ~isfield(extension_input, 'channels') || ~iscell(extension_input.channels) || size(extension_input.channels, 2) ~= 2
     error('uavsim:badLogExtension', 'extension.channels must be an N x 2 cell {name, width; ...}.');
 end
-for channel_index = 1:size(extension_input.channels, 1)
+num_channels = size(extension_input.channels, 1);
+buffer_names = cell(num_channels, 1);
+for channel_index = 1:num_channels
     channel_name = extension_input.channels{channel_index, 1};
     channel_width = extension_input.channels{channel_index, 2};
     if ~isvarname(channel_name)
@@ -387,9 +527,11 @@ for channel_index = 1:size(extension_input.channels, 1)
     if ~(isnumeric(channel_width) && isscalar(channel_width) && channel_width >= 1 && channel_width == floor(channel_width))
         error('uavsim:badLogExtension', 'extension channel "%s" width must be a positive integer.', channel_name);
     end
+    buffer_names{channel_index} = [group_name '_' channel_name];
 end
 extension.group_name = group_name;
 extension.channels = extension_input.channels;
+extension.buffer_names = buffer_names;
 end
 
 
@@ -398,7 +540,7 @@ function schema = append_extension_schema(schema, extension)
 % <group_name>_<channel_name>.
 for channel_index = 1:size(extension.channels, 1)
     schema(end + 1) = struct( ...
-        'name', [extension.group_name '_' extension.channels{channel_index, 1}], ...
+        'name', extension.buffer_names{channel_index}, ...
         'width', extension.channels{channel_index, 2}, ...
         'kind', 'nan' ...
     ); %#ok<AGROW>
@@ -406,140 +548,27 @@ end
 end
 
 
-function row = add_extension_row(row, extension, extension_status)
-% Fill the registered extension channels from the status struct; missing or
-% mis-sized fields stay NaN so a partial status never errors mid-run.
-if isempty(extension.group_name)
-    return;
-end
-if ~isstruct(extension_status)
-    extension_status = struct();
-end
-for channel_index = 1:size(extension.channels, 1)
-    channel_name = extension.channels{channel_index, 1};
-    channel_width = extension.channels{channel_index, 2};
-    value = nan(1, channel_width);
-    if isfield(extension_status, channel_name) && ~isempty(extension_status.(channel_name))
-        raw_value = reshape(double(extension_status.(channel_name)), 1, []);
-        if channel_width == 1
-            value = raw_value(1);
-        elseif numel(raw_value) == channel_width
-            value = raw_value;
-        end
-    end
-    row.([extension.group_name '_' channel_name]) = value;
+function value = field_or_zero(s, field_name)
+if isfield(s, field_name)
+    value = double(s.(field_name));
+else
+    value = 0.0;
 end
 end
 
 
-function row = build_sample_row(state, control_command, target_position)
-% One appended sample as a struct keyed by channel_schema() names.
-[logged_rotor_thrusts, logged_rotor_omega] = unpack_control_command(control_command);
-contact_payload = extract_contact_payload(state);
-state_network_payload = extract_state_network_payload(state);
-command_network_payload = extract_command_network_payload(control_command);
-sensor_truth_payload = extract_sensor_truth_payload(state);
-actuator_payload = extract_actuator_payload(state);
-
-row = struct();
-row.time = double(state.time);
-row.realtime_factor = get_realtime_factor(state);
-row.state_protocol_version = state_network_payload.protocol_version;
-row.state_sequence = state_network_payload.sequence;
-row.state_wall_time_send_ns = state_network_payload.wall_time_send_ns;
-row.state_age_ms = state_network_payload.age_ms;
-row.state_fidelity_mode = state_network_payload.fidelity_mode;
-row.position = reshape(double(state.position), 1, 3);
-row.velocity = reshape(double(state.velocity), 1, 3);
-row.angular_velocity_body = reshape(double(state.angular_velocity_body), 1, 3);
-row.angular_velocity_world = reshape(double(state.angular_velocity_world), 1, 3);
-row.rotation_matrix = reshape(double(state.rotation_matrix), 1, 9);
-row.sensor_truth_position = sensor_truth_payload.position;
-row.sensor_truth_velocity = sensor_truth_payload.velocity;
-row.sensor_truth_angular_velocity_body = sensor_truth_payload.angular_velocity_body;
-row.sensor_truth_angular_velocity_world = sensor_truth_payload.angular_velocity_world;
-row.sensor_truth_rotation_matrix = sensor_truth_payload.rotation_matrix;
-row.rotor_thrusts = reshape(double(logged_rotor_thrusts), 1, 4);
-row.rotor_omega = reshape(double(logged_rotor_omega), 1, 4);
-row.command_protocol_version = command_network_payload.protocol_version;
-row.command_sequence = command_network_payload.sequence;
-row.command_source_state_sequence = command_network_payload.source_state_sequence;
-row.command_wall_time_send_ns = command_network_payload.wall_time_send_ns;
-row.command_fidelity_mode = command_network_payload.fidelity_mode;
-row.controller_compute_ms = command_network_payload.controller_compute_ms;
-row.state_sequence_gap = command_network_payload.state_sequence_gap;
-row.actuator_requested_rotor_thrusts = actuator_payload.requested_rotor_thrusts;
-row.actuator_applied_rotor_thrusts = actuator_payload.applied_rotor_thrusts;
-row.actuator_tracking_error = actuator_payload.tracking_error;
-row.target_position = reshape(double(target_position), 1, 3);
-row.contact_count = contact_payload.count;
-row.total_contact_force_magnitude = contact_payload.total_force_magnitude;
-row.max_contact_force_magnitude = contact_payload.max_force_magnitude;
-row.total_contact_normal_force = contact_payload.total_normal_force;
-row.max_contact_normal_force = contact_payload.max_normal_force;
-row.left_wheel_contact_count = contact_payload.left_wheel.count;
-row.left_wheel_total_force_magnitude = contact_payload.left_wheel.total_force_magnitude;
-row.left_wheel_total_normal_force = contact_payload.left_wheel.total_normal_force;
-row.left_wheel_max_normal_force = contact_payload.left_wheel.max_normal_force;
-row.right_wheel_contact_count = contact_payload.right_wheel.count;
-row.right_wheel_total_force_magnitude = contact_payload.right_wheel.total_force_magnitude;
-row.right_wheel_total_normal_force = contact_payload.right_wheel.total_normal_force;
-row.right_wheel_max_normal_force = contact_payload.right_wheel.max_normal_force;
-row.surface_contact_count = contact_payload.surface.count;
-row.surface_total_force_magnitude = contact_payload.surface.total_force_magnitude;
-row.surface_total_normal_force = contact_payload.surface.total_normal_force;
-row.surface_max_normal_force = contact_payload.surface.max_normal_force;
-row.wall_contact_count = contact_payload.wall.count;
-row.wall_total_force_magnitude = contact_payload.wall.total_force_magnitude;
-row.wall_total_normal_force = contact_payload.wall.total_normal_force;
-row.wall_max_normal_force = contact_payload.wall.max_normal_force;
-row.contact_details = contact_payload.details;
+function [cnt, tf, tn, mn] = extract_contact_group(cs, group_name)
+cnt = 0.0;
+tf = 0.0;
+tn = 0.0;
+mn = 0.0;
+if isfield(cs, group_name)
+    g = cs.(group_name);
+    if isfield(g, 'count'); cnt = double(g.count); end
+    if isfield(g, 'total_force_magnitude'); tf = double(g.total_force_magnitude); end
+    if isfield(g, 'total_normal_force'); tn = double(g.total_normal_force); end
+    if isfield(g, 'max_normal_force'); mn = double(g.max_normal_force); end
 end
-
-
-% Thin delegations to the shared protocol helpers (single source of truth:
-% when a contact group is added, only uavsim.Protocol needs the change).
-function value = get_contact_summary_field(state, field_name)
-value = uavsim.Protocol.get_contact_summary_field(state, field_name);
-end
-
-
-function value = get_realtime_factor(state)
-value = uavsim.Protocol.get_realtime_factor(state);
-end
-
-
-function value = get_nested_contact_summary_field(state, group_name, field_name)
-value = uavsim.Protocol.get_contact_group_field(state, group_name, field_name);
-end
-
-
-function contact_payload = extract_contact_payload(state)
-% 'details' is wrapped in {} so struct() stores it as ONE value: a cell (or
-% struct-array) value would otherwise fan the whole payload out into a
-% struct array and break the field accesses downstream.
-contact_payload = struct( ...
-    'count', get_contact_summary_field(state, 'count'), ...
-    'total_force_magnitude', get_contact_summary_field(state, 'total_force_magnitude'), ...
-    'max_force_magnitude', get_contact_summary_field(state, 'max_force_magnitude'), ...
-    'total_normal_force', get_contact_summary_field(state, 'total_normal_force'), ...
-    'max_normal_force', get_contact_summary_field(state, 'max_normal_force'), ...
-    'left_wheel', build_contact_group_payload(state, 'left_wheel'), ...
-    'right_wheel', build_contact_group_payload(state, 'right_wheel'), ...
-    'surface', build_contact_group_payload(state, 'surface'), ...
-    'wall', build_contact_group_payload(state, 'wall'), ...
-    'details', {get_contact_details(state)} ...
-);
-end
-
-
-function group_payload = build_contact_group_payload(state, group_name)
-group_payload = struct( ...
-    'count', get_nested_contact_summary_field(state, group_name, 'count'), ...
-    'total_force_magnitude', get_nested_contact_summary_field(state, group_name, 'total_force_magnitude'), ...
-    'total_normal_force', get_nested_contact_summary_field(state, group_name, 'total_normal_force'), ...
-    'max_normal_force', get_nested_contact_summary_field(state, group_name, 'max_normal_force') ...
-);
 end
 
 
@@ -588,79 +617,6 @@ details = reshape([raw_contacts{:}], [], 1);
 end
 
 
-function [rotor_thrusts, rotor_omega] = unpack_control_command(control_command)
-rotor_thrusts = nan(1, 4);
-rotor_omega = nan(1, 4);
-
-if isnumeric(control_command)
-    rotor_thrusts = reshape(double(control_command), 1, 4);
-    return;
-end
-
-if ~isstruct(control_command)
-    error('uavsim:badControlCommand', 'control_command must be numeric or struct.');
-end
-
-if isfield(control_command, 'rotor_thrusts')
-    rotor_thrusts = reshape(double(control_command.rotor_thrusts), 1, 4);
-end
-
-if isfield(control_command, 'rotor_omega')
-    rotor_omega = reshape(double(control_command.rotor_omega), 1, 4);
-end
-end
-
-
-function payload = extract_state_network_payload(state)
-payload = struct( ...
-    'protocol_version', 1.0, ...
-    'sequence', NaN, ...
-    'wall_time_send_ns', NaN, ...
-    'age_ms', NaN, ...
-    'fidelity_mode', '' ...
-);
-
-if ~isfield(state, 'packet_metrics')
-    return;
-end
-
-metrics = state.packet_metrics;
-payload.protocol_version = get_struct_numeric(metrics, 'protocol_version', 1.0);
-payload.sequence = get_struct_numeric(metrics, 'sequence', NaN);
-payload.wall_time_send_ns = get_struct_numeric(metrics, 'wall_time_send_ns', NaN);
-payload.age_ms = get_struct_numeric(metrics, 'age_ms', NaN);
-payload.fidelity_mode = get_struct_char(metrics, 'fidelity_mode', '');
-end
-
-
-function payload = extract_command_network_payload(control_command)
-payload = struct( ...
-    'protocol_version', 1.0, ...
-    'sequence', NaN, ...
-    'source_state_sequence', NaN, ...
-    'wall_time_send_ns', NaN, ...
-    'fidelity_mode', '', ...
-    'controller_compute_ms', NaN, ...
-    'state_sequence_gap', NaN ...
-);
-
-if isfield(control_command, 'packet_metadata')
-    metadata = control_command.packet_metadata;
-    payload.protocol_version = get_struct_numeric(metadata, 'protocol_version', 1.0);
-    payload.sequence = get_struct_numeric(metadata, 'sequence', NaN);
-    payload.source_state_sequence = get_struct_numeric(metadata, 'source_state_sequence', NaN);
-    payload.wall_time_send_ns = get_struct_numeric(metadata, 'wall_time_send_ns', NaN);
-    payload.fidelity_mode = get_struct_char(metadata, 'fidelity_mode', '');
-end
-
-if isfield(control_command, 'runtime_metrics')
-    metrics = control_command.runtime_metrics;
-    payload.controller_compute_ms = get_struct_numeric(metrics, 'controller_compute_ms', NaN);
-    payload.state_sequence_gap = get_struct_numeric(metrics, 'state_sequence_gap', NaN);
-end
-end
-
-
 function value = get_struct_numeric(input_struct, field_name, default_value)
 value = default_value;
 if ~isstruct(input_struct) || ~isfield(input_struct, field_name)
@@ -688,46 +644,6 @@ if ischar(raw_value)
 elseif isstring(raw_value) && isscalar(raw_value)
     value = char(raw_value);
 end
-end
-
-
-function payload = extract_sensor_truth_payload(state)
-payload = struct( ...
-    'position', nan(1, 3), ...
-    'velocity', nan(1, 3), ...
-    'angular_velocity_body', nan(1, 3), ...
-    'angular_velocity_world', nan(1, 3), ...
-    'rotation_matrix', nan(1, 9) ...
-);
-
-if ~isfield(state, 'sensor_truth')
-    return;
-end
-
-truth = state.sensor_truth;
-payload.position = get_struct_row_vector(truth, 'position', 3);
-payload.velocity = get_struct_row_vector(truth, 'velocity', 3);
-payload.angular_velocity_body = get_struct_row_vector(truth, 'angular_velocity_body', 3);
-payload.angular_velocity_world = get_struct_row_vector(truth, 'angular_velocity_world', 3);
-payload.rotation_matrix = get_struct_row_vector(truth, 'rotation_matrix', 9);
-end
-
-
-function payload = extract_actuator_payload(state)
-payload = struct( ...
-    'requested_rotor_thrusts', nan(1, 4), ...
-    'applied_rotor_thrusts', nan(1, 4), ...
-    'tracking_error', nan(1, 4) ...
-);
-
-if ~isfield(state, 'actuator')
-    return;
-end
-
-actuator = state.actuator;
-payload.requested_rotor_thrusts = get_struct_row_vector(actuator, 'requested_rotor_thrusts', 4);
-payload.applied_rotor_thrusts = get_struct_row_vector(actuator, 'applied_rotor_thrusts', 4);
-payload.tracking_error = get_struct_row_vector(actuator, 'tracking_error', 4);
 end
 
 

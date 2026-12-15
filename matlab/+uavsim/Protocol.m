@@ -153,13 +153,48 @@ classdef Protocol
         function [is_new, tracker] = udp_state_is_new(state, tracker_in)
             % True when this state is a new simulator sample (drops duplicate UDP reads).
             if nargin < 2 || isempty(tracker_in)
-                tracker_in = struct('last_key', '');
+                tracker_in = struct('has_sample', false, 'last_seq', NaN, 'last_t', NaN, 'last_key', '');
             end
-            key = uavsim.Protocol.udp_state_sample_key(state);
-            is_new = isempty(tracker_in.last_key) || ~strcmp(key, tracker_in.last_key);
+            if ~isfield(tracker_in, 'has_sample')
+                % Legacy tracker struct carrying only last_key
+                key = uavsim.Protocol.udp_state_sample_key(state);
+                is_new = isempty(tracker_in.last_key) || ~strcmp(key, tracker_in.last_key);
+                tracker = tracker_in;
+                if is_new
+                    tracker.last_key = key;
+                end
+                return;
+            end
+            t_s = NaN;
+            seq = NaN;
+            if isstruct(state)
+                if isfield(state, 'time')
+                    raw = state.time;
+                    if isnumeric(raw) && ~isempty(raw)
+                        t_s = double(raw(1));
+                    end
+                end
+                if isfield(state, 'packet_metrics')
+                    pm = state.packet_metrics;
+                    if isfield(pm, 'sequence') && ~isempty(pm.sequence)
+                        seq = double(pm.sequence);
+                    end
+                elseif isfield(state, 'sequence') && ~isempty(state.sequence)
+                    seq = double(state.sequence);
+                end
+            end
+            if ~tracker_in.has_sample
+                is_new = true;
+            else
+                same_seq = (seq == tracker_in.last_seq) || (isnan(seq) && isnan(tracker_in.last_seq));
+                same_t = (t_s == tracker_in.last_t) || (isnan(t_s) && isnan(tracker_in.last_t));
+                is_new = ~(same_seq && same_t);
+            end
             tracker = tracker_in;
             if is_new
-                tracker.last_key = key;
+                tracker.has_sample = true;
+                tracker.last_seq = seq;
+                tracker.last_t = t_s;
             end
         end
 
@@ -481,38 +516,86 @@ classdef Protocol
                 state.timing = timing;
             end
 
-            % The record's rows in the order of state_packets.py, built into the
-            % structs jsondecode gives (a few whole-array calls: per-element
-            % code costs more than jsondecode itself for small teams).
-            cells = num2cell(values);
-            contact_fields = {'count'; 'total_force_magnitude'; 'max_force_magnitude'; ...
-                'total_normal_force'; 'max_normal_force'};
-            groups = cell(4, num_uavs);   % left_wheel, right_wheel, surface, wall
-            for group_index = 1:4
-                groups(group_index, :) = num2cell(cell2struct(cells(21 + 5 * group_index + (1:5), :), contact_fields, 1));
-            end
-            contact_summaries = cell2struct([cells(22:26, :); groups], ...
-                [contact_fields; {'left_wheel'; 'right_wheel'; 'surface'; 'wall'}], 1);
-            columns = @(first, last) num2cell(values(first:last, :), 1);
-            uavs = cell2struct([names; repmat({sim_time_and_rtf(1)}, 1, num_uavs); ...
-                columns(1, 3); columns(4, 6); columns(7, 9); columns(10, 12); columns(13, 21); ...
-                cells(3, :); cells(6, :); cells(9, :); ...
-                repmat({sim_time_and_rtf(2)}, 1, num_uavs); repmat({instance_id}, 1, num_uavs); ...
-                reshape(num2cell(contact_summaries), 1, []); repmat({[]}, 1, num_uavs)], ...
-                {'name'; 'time'; 'position'; 'velocity'; 'angular_velocity_world'; 'angular_velocity_body'; ...
-                'rotation_matrix'; 'z'; 'vz'; 'yaw_rate'; 'realtime_factor'; 'instance_id'; ...
-                'contact_summary'; 'contacts'}, 1);
-
-            if num_uavs == 1   % single-UAV packets carry the UAV's fields at the top level
-                for field_name = fieldnames(uavs)'
-                    state.(field_name{1}) = uavs.(field_name{1});
-                end
+            if num_uavs == 1
+                % Single-UAV fast path: build the top-level struct directly
+                % without boxing 46 scalars into cell arrays.
+                v = values(:, 1);
+                state.name = names{1};
+                state.time = sim_time_and_rtf(1);
+                state.position = v(1:3);
+                state.velocity = v(4:6);
+                state.angular_velocity_world = v(7:9);
+                state.angular_velocity_body = v(10:12);
+                state.rotation_matrix = v(13:21);
+                state.z = v(3);
+                state.vz = v(6);
+                state.yaw_rate = v(9);
+                state.realtime_factor = sim_time_and_rtf(2);
+                state.instance_id = instance_id;
+                state.contact_summary = struct( ...
+                    'count', v(22), ...
+                    'total_force_magnitude', v(23), ...
+                    'max_force_magnitude', v(24), ...
+                    'total_normal_force', v(25), ...
+                    'max_normal_force', v(26), ...
+                    'left_wheel', struct('count', v(27), 'total_force_magnitude', v(28), ...
+                        'max_force_magnitude', v(29), 'total_normal_force', v(30), 'max_normal_force', v(31)), ...
+                    'right_wheel', struct('count', v(32), 'total_force_magnitude', v(33), ...
+                        'max_force_magnitude', v(34), 'total_normal_force', v(35), 'max_normal_force', v(36)), ...
+                    'surface', struct('count', v(37), 'total_force_magnitude', v(38), ...
+                        'max_force_magnitude', v(39), 'total_normal_force', v(40), 'max_normal_force', v(41)), ...
+                    'wall', struct('count', v(42), 'total_force_magnitude', v(43), ...
+                        'max_force_magnitude', v(44), 'total_normal_force', v(45), 'max_normal_force', v(46)) ...
+                );
+                state.contacts = [];
                 return;
             end
-            state.time = sim_time_and_rtf(1);
+
+            % Multi-UAV: build the struct array directly with a preallocated template.
+            t_sim = sim_time_and_rtf(1);
+            rtf = sim_time_and_rtf(2);
+            uavs(num_uavs, 1) = struct( ...
+                'name', '', 'time', t_sim, 'position', zeros(3, 1), 'velocity', zeros(3, 1), ...
+                'angular_velocity_world', zeros(3, 1), 'angular_velocity_body', zeros(3, 1), ...
+                'rotation_matrix', zeros(9, 1), 'z', 0.0, 'vz', 0.0, 'yaw_rate', 0.0, ...
+                'realtime_factor', rtf, 'instance_id', instance_id, ...
+                'contact_summary', struct(), 'contacts', [] ...
+            );
+            for uav_index = 1:num_uavs
+                v = values(:, uav_index);
+                uavs(uav_index).name = names{uav_index};
+                uavs(uav_index).time = t_sim;
+                uavs(uav_index).position = v(1:3);
+                uavs(uav_index).velocity = v(4:6);
+                uavs(uav_index).angular_velocity_world = v(7:9);
+                uavs(uav_index).angular_velocity_body = v(10:12);
+                uavs(uav_index).rotation_matrix = v(13:21);
+                uavs(uav_index).z = v(3);
+                uavs(uav_index).vz = v(6);
+                uavs(uav_index).yaw_rate = v(9);
+                uavs(uav_index).realtime_factor = rtf;
+                uavs(uav_index).instance_id = instance_id;
+                uavs(uav_index).contact_summary = struct( ...
+                    'count', v(22), ...
+                    'total_force_magnitude', v(23), ...
+                    'max_force_magnitude', v(24), ...
+                    'total_normal_force', v(25), ...
+                    'max_normal_force', v(26), ...
+                    'left_wheel', struct('count', v(27), 'total_force_magnitude', v(28), ...
+                        'max_force_magnitude', v(29), 'total_normal_force', v(30), 'max_normal_force', v(31)), ...
+                    'right_wheel', struct('count', v(32), 'total_force_magnitude', v(33), ...
+                        'max_force_magnitude', v(34), 'total_normal_force', v(35), 'max_normal_force', v(36)), ...
+                    'surface', struct('count', v(37), 'total_force_magnitude', v(38), ...
+                        'max_force_magnitude', v(39), 'total_normal_force', v(40), 'max_normal_force', v(41)), ...
+                    'wall', struct('count', v(42), 'total_force_magnitude', v(43), ...
+                        'max_force_magnitude', v(44), 'total_normal_force', v(45), 'max_normal_force', v(46)) ...
+                );
+                uavs(uav_index).contacts = [];
+            end
+            state.time = t_sim;
             state.instance_id = instance_id;
             state.num_uavs = num_uavs;
-            state.realtime_factor = sim_time_and_rtf(2);
+            state.realtime_factor = rtf;
             state.uavs = uavs;
         end
 
@@ -528,19 +611,85 @@ classdef Protocol
                 'body_wrench', [], ...
                 'extensions', [] ...
             );
+            if isempty(args)
+                return;
+            end
             if isscalar(args) && isstruct(args{1})
                 args = reshape([fieldnames(args{1})'; struct2cell(args{1})'], 1, []);
             end
-            if mod(numel(args), 2) ~= 0
+            nargs = numel(args);
+            if mod(nargs, 2) ~= 0
                 error('uavsim:Protocol:optionWithoutValue', 'Options must be given as name-value pairs.');
             end
-            option_names = fieldnames(options);
-            for index = 1:2:numel(args)
+            option_names = [];
+            for index = 1:2:nargs
                 name = args{index};
                 if ~(ischar(name) || (isstring(name) && isscalar(name)))
                     error('uavsim:Protocol:invalidOptionName', 'Option names must be text.');
                 end
+                value = args{index + 1};
+                % Fast path for exact lowercase option names (the common case).
+                switch name
+                    case 'sequence'
+                        if ~(isempty(value) || (isnumeric(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''sequence'' is invalid.');
+                        end
+                        options.sequence = value;
+                        continue;
+                    case 'source_state_sequence'
+                        if ~(isempty(value) || (isnumeric(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''source_state_sequence'' is invalid.');
+                        end
+                        options.source_state_sequence = value;
+                        continue;
+                    case 'wall_time_send_ns'
+                        if ~(isempty(value) || (isnumeric(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''wall_time_send_ns'' is invalid.');
+                        end
+                        options.wall_time_send_ns = value;
+                        continue;
+                    case 'controller_compute_ms'
+                        if ~(isempty(value) || (isnumeric(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''controller_compute_ms'' is invalid.');
+                        end
+                        options.controller_compute_ms = value;
+                        continue;
+                    case 'state_age_ms'
+                        if ~(isempty(value) || (isnumeric(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''state_age_ms'' is invalid.');
+                        end
+                        options.state_age_ms = value;
+                        continue;
+                    case 'state_sequence_gap'
+                        if ~(isempty(value) || (isnumeric(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''state_sequence_gap'' is invalid.');
+                        end
+                        options.state_sequence_gap = value;
+                        continue;
+                    case 'fidelity_mode'
+                        if ~(ischar(value) || (isstring(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''fidelity_mode'' is invalid.');
+                        end
+                        options.fidelity_mode = value;
+                        continue;
+                    case 'body_wrench'
+                        if ~(isempty(value) || (isnumeric(value) && numel(value) == 6))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''body_wrench'' is invalid.');
+                        end
+                        options.body_wrench = value;
+                        continue;
+                    case 'extensions'
+                        if ~(isempty(value) || (isstruct(value) && isscalar(value)))
+                            error('uavsim:Protocol:invalidOptionValue', 'The value of ''extensions'' is invalid.');
+                        end
+                        options.extensions = value;
+                        continue;
+                end
+                % Case-insensitive / unique-prefix fallback (inputParser parity).
                 name = char(name);
+                if isempty(option_names)
+                    option_names = fieldnames(options);
+                end
                 matches = strcmpi(option_names, name);
                 if ~any(matches)
                     matches = strncmpi(option_names, name, numel(name));
@@ -549,7 +698,6 @@ classdef Protocol
                     error('uavsim:Protocol:unknownOption', '''%s'' is not a recognized or unique option.', name);
                 end
                 option_name = option_names{matches};
-                value = args{index + 1};
                 switch option_name
                     case 'fidelity_mode'
                         is_valid = ischar(value) || (isstring(value) && isscalar(value));
