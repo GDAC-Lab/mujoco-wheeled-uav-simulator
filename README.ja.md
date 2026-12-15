@@ -64,9 +64,9 @@
 - **MATLAB**（MATLAB サンプルコントローラ利用時。Python コントローラのみなら不要）
 
 <details>
-<summary>MuJoCo 4.0 依存関係と移行時の注意点</summary>
+<summary>MuJoCo 4 依存関係と移行時の注意点</summary>
 
-`uv sync` は `uv.lock` から MuJoCo 4.0 を導入します（パッケージ要件は `mujoco>=3.6.0`、テストは 3.6.0 と 4.0.1 の両方で通過）。
+`uv sync` は `uv.lock` から MuJoCo 4.1 を導入します（パッケージ要件は `mujoco>=3.6.0`、テストは 3.6.0・4.0.1・4.1.0 で通過）。
 
 - **パッケージ分割**: MuJoCo 4 では `mujoco-core` と `mujoco-studio` に分かれています。`uv sync` は 3.x 環境を自動移行しますが、`pip` 管理環境では更新前に `pip uninstall -y mujoco` を実行してください。
 - **`RK4` 積分器**: MuJoCo 4 では free・ball 関節姿勢を 4 次精度で積分するため、`RK4` 指定時は MuJoCo 3 と軌道がわずかに変わります。既定（`Euler`）は不変です。
