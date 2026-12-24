@@ -66,7 +66,7 @@ A [MuJoCo](https://mujoco.org/)-based simulator for a wheel-equipped quadrotor, 
 <details>
 <summary>MuJoCo 4 dependency & migration notes</summary>
 
-`uv sync` installs MuJoCo 4.1 from `uv.lock` (`pyproject.toml` declares `mujoco>=3.6.0`; the test suite passes on 3.6.0, 4.0.1, and 4.1.0).
+`uv sync` installs MuJoCo 4.2 from `uv.lock` (`pyproject.toml` declares `mujoco>=3.6.0`; the test suite passes on 3.6.0, 4.0.1, 4.1.0, and 4.2.0).
 
 - **Package split**: MuJoCo 4 splits the package into `mujoco-core` and `mujoco-studio`. `uv sync` migrates existing 3.x environments automatically; for `pip`-managed environments, run `pip uninstall -y mujoco` before upgrading.
 - **`RK4` integrator**: MuJoCo 4 integrates free/ball joint orientations to 4th order, so `RK4` trajectories differ slightly from MuJoCo 3. The default (`Euler`) is unchanged.
