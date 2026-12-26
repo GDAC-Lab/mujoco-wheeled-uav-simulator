@@ -20,7 +20,7 @@
 3. 読み込み時に較正値で上書きされ、1行のログが出る。Python 側は `load_vehicle_params()`、MATLAB 側は `uavsim.Params.load` が同じ上書きをする:
 
 ```
-calibration: thrust_..._sim.json -> thrust_coefficient=1.72386e-06, yaw_moment_ratio=0.0200054
+calibration: thrust_..._sim.json -> thrust_coefficient=1.5e-06, yaw_moment_ratio=0.02
 ```
 
 - 相対パスは **vehicle_params.json のあるディレクトリ基準**で解決される。
